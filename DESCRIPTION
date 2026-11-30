@@ -1,6 +1,6 @@
 Package: bst260project
 Title: project code and narrative
-Version: 0.0.3
+Version: 0.0.4
 Authors@R:
     person(given = "yourfirstname",
            family = "lastname",
