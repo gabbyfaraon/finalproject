@@ -1,6 +1,6 @@
 Package: finalproject
 Title: project code and narrative
-Version: 0.0.3
+Version: 0.0.5
 Authors@R:
     person(given = "Gabriel",
            family = "Fara-on",
@@ -15,6 +15,6 @@ License: Artistic-2.0
 VignetteBuilder: quarto
 Encoding: UTF-8
 URL: https://github.com/gabbyfaraon/finalproject
-BugReports: https://github.com/youreponame/issues
+BugReports: https://github.com/gabbyfaraon/finalproject/issues
 Config/roxygen2/version: 8.1.1
 Roxygen: list(markdown=TRUE)
