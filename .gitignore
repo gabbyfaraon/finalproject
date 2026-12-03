@@ -19,6 +19,12 @@ docs/AGENTS.html
 .DS_Store
 **/.DS_Store
 
+# R session artifacts
+.Rhistory
+**/.Rhistory
+.RData
+**/.RData
+
 # Raw NBA data — read inside vignettes, not shipped in the package/repo
 data/NBA Stats Data/
 
