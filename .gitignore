@@ -1,0 +1,27 @@
+# AI agent / assistant memory and rules — do not push
+AGENTS.md
+agents.md
+CLAUDE.md
+claude.md
+.posit/
+.claude/
+.cursor/
+.aider*
+.continue/
+codeium*
+.codex/
+
+# Generated site copies of agent files (pkgdown copies AGENTS.md into docs/)
+docs/AGENTS.md
+docs/AGENTS.html
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Raw NBA data — read inside vignettes, not shipped in the package/repo
+data/NBA Stats Data/
+
+# R package build artifacts
+.Rbuildignore.meta
+*.Rcheck/
