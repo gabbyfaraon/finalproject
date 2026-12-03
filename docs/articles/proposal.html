@@ -22,7 +22,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">finalproject</a>
 
-    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.0.3</small>
+    <small class="nav-text text-muted me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="">0.0.5</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -46,6 +46,7 @@
 <li class="nav-item"><form class="form-inline" role="search">
  <input class="form-control" type="search" name="search-input" id="search-input" autocomplete="off" aria-label="Search site" placeholder="Search for" data-search-index="../search.json">
 </form></li>
+<li class="nav-item"><a class="external-link nav-link" href="https://github.com/gabbyfaraon/finalproject/" aria-label="GitHub"><span class="fa fab fa-github fa-lg"></span></a></li>
       </ul>
 </div>
 
@@ -60,7 +61,7 @@
       <p class="author">Gabriel Fara-on</p>
       <p class="date">2026-11-08</p>
 
-      <small class="dont-index">Source: <a href="NA/NA/NA/blob/HEAD/vignettes/proposal.qmd"><code>vignettes/proposal.qmd</code></a></small>
+      <small class="dont-index">Source: <a href="https://github.com/gabbyfaraon/finalproject/blob/HEAD/vignettes/proposal.qmd" class="external-link"><code>vignettes/proposal.qmd</code></a></small>
       <div class="d-none name"><code></code></div>
     </div>
 
@@ -69,12 +70,26 @@
 
 
 
-    <section class="level2"><h2 id="cdc-data-on-waterborne-illnesses">CDC data on waterborne illnesses<a class="anchor" aria-label="anchor" href="#cdc-data-on-waterborne-illnesses"></a>
+    <section class="level2"><h2 id="nchs-birth-database">NCHS Birth Database<a class="anchor" aria-label="anchor" href="#nchs-birth-database"></a>
 </h2>
-<p>How does maternal cigarette smoking relate to infant birthweight? To analyze this we will use the CDC data on USA births in 2025 and the population will include all live births in 2025. Exposure variables include maternal smoking during pregnancy through the recorded cigarette counts. Unknown or missing responses will be excluded from the analysis. The outcome is infant birth weight in grams. Some confounders include maternal age, race, education (a common proxy for socioeconomic status), pre-existing hypertenstion and pre-existing diabetes.</p>
+<p>How does maternal cigarette smoking relate to infant birthweight? To analyze this we will use the NCHS birth data and the population will include all live births in 2025. Exposure variables include maternal smoking during pregnancy through the recorded cigarette counts. Unknown or missing responses will be excluded from the analysis. The outcome is infant birth weight in grams which we can compare to another systematic review that found that maternal smoking during pregnancy is linked to a birth weight reduction of approximately 250 grams <span class="citation" data-cites="Abraham2017">(<a href="#ref-Abraham2017" role="doc-biblioref">Abraham et al. 2017</a>)</span>. Some confounders include maternal age, race, education (a common proxy for socioeconomic status), pre-existing hypertenstion and pre-existing diabetes. <span class="citation" data-cites="Agrawal2010">Agrawal et al. (<a href="#ref-Agrawal2010" role="doc-biblioref">2010</a>)</span> provides strong justification for treating maternal education as a key socioeconomic confounder.</p>
 </section><section class="level2"><h2 id="nba-stats">NBA Stats<a class="anchor" aria-label="anchor" href="#nba-stats"></a>
 </h2>
-<p>How well does an NBA player’s individual performance and their team’s record predict whether or not they will be selected as an All-Star. The dataset will include player and team record data from the 1979-1980 NBA season through the 2025-2026 season. Exposure variables include player individual per-game statistics such as points, 3-point shots made, field-goal percentage, rebounds, assists, steals, blocks, personal fouls and turnovers as well as their team’s total wins. These will be calculated as averages over all games played by each player, so there should be no missing values once data is cleaned. The outcome variable will be All-Star Selection at the end of the year. This is a binary outcome variable so we will likely use logistic regression for the final model. The team’s win record, the previous year’s win record and team fanbase size may be confounders for this dataset, since all-star selection has an element of popularity and familiarity.</p>
+<p>How well does an NBA player’s individual performance and their team’s record predict whether or not they will be selected as an All-Star. The dataset will include player and team record data from the 1979-1980 NBA season through the 2025-2026 season. <span class="citation" data-cites="Mandic2019">Mandić et al. (<a href="#ref-Mandic2019" role="doc-biblioref">2019</a>)</span> model long-term longitudinal trends in the NBA, documenting how 3-point shot frequency, assist rates, and foul distributions have evolved over time. Because of the introduction of the 3-point shot, we are limiting to after the 1979 season, when it was introduced. Exposure variables include player individual per-game statistics such as points, 3-point shots made, field-goal percentage, rebounds, assists, steals, blocks, personal fouls and turnovers as well as their team’s total wins. <span class="citation" data-cites="Ibanez2008">Ibáñez et al. (<a href="#ref-Ibanez2008" role="doc-biblioref">2008</a>)</span> specifically argue for evaluating cumulative, season-long success using season-aggregated box-score metrics normalized across playing time. Hence, These will be calculated as averages over all games played by each player, As a result, there should be no missing values for the aggregates once data is cleaned. The outcome variable will be All-Star Selection at the end of the year. This is a binary outcome variable so we will likely use logistic regression for the final model. The team’s win record, the previous year’s win record and team fanbase size may be confounders for this dataset, since all-star selection has an element of popularity and familiarity.</p>
+<div id="refs" class="references csl-bib-body hanging-indent" role="list">
+<div id="ref-Abraham2017" class="csl-entry" role="listitem">
+Abraham, Miriam, Salem Alramadhan, Carmen Iniguez, et al. 2017. <span>“A Systematic Review of Maternal Smoking During Pregnancy and Fetal Measurements with Meta-Analysis.”</span> <em>PLoS ONE</em> (United States) 12 (2): e0170946. <a href="https://doi.org/10.1371/journal.pone.0170946" class="external-link">https://doi.org/10.1371/journal.pone.0170946</a>.
+</div>
+<div id="ref-Agrawal2010" class="csl-entry" role="listitem">
+Agrawal, Arpana, Jeffrey Scherrer, Julia D. Grant, et al. 2010. <span>“The Effects of Maternal Smoking During Pregnancy on Offspring Outcomes.”</span> <em>Preventive Medicine</em> 50 (1-2): 13. <a href="https://doi.org/10.1016/j.ypmed.2009.12.009" class="external-link">https://doi.org/10.1016/j.ypmed.2009.12.009</a>.
+</div>
+<div id="ref-Ibanez2008" class="csl-entry" role="listitem">
+Ibáñez, Sergio J., Jaime Sampaio, Sebastian Feu, Alberto Lorenzo, Miguel A. Gómez, and Enrique Ortega. 2008. <span>“Basketball Game-Related Statistics That Discriminate Between Teams’ Season-Long Success.”</span> <em>European Journal of Sport Science</em> 8 (6): 369–72. <a href="https://doi.org/10.1080/17461390802261470" class="external-link">https://doi.org/10.1080/17461390802261470</a>.
+</div>
+<div id="ref-Mandic2019" class="csl-entry" role="listitem">
+Mandić, Radivoj, Saša Jakovljević, Frane Erčulj, and Erik Štrumbelj. 2019. <span>“Trends in NBA and Euroleague Basketball: Analysis and Comparison of Statistical Data from 2000 to 2017.”</span> <em>PLoS ONE</em> (United States) 14 (10): e0223524. <a href="https://doi.org/10.1371/journal.pone.0223524" class="external-link">https://doi.org/10.1371/journal.pone.0223524</a>.
+</div>
+</div>
 </section><script id="quarto-html-after-body" type="application/javascript">
   window.document.addEventListener("DOMContentLoaded", function (event) {
       var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
