@@ -11,12 +11,12 @@ Source:
 [`DESCRIPTION`](https://github.com/gabbyfaraon/finalproject/blob/HEAD/DESCRIPTION)
 
 Fara-on G (2026). *finalproject: project code and narrative*. R package
-version 0.0.5, <https://github.com/gabbyfaraon/finalproject>.
+version 0.0.5, <https://gabbyfaraon.github.io/finalproject>.
 
     @Manual{,
       title = {finalproject: project code and narrative},
       author = {Gabriel Fara-on},
       year = {2026},
       note = {R package version 0.0.5},
-      url = {https://github.com/gabbyfaraon/finalproject},
+      url = {https://gabbyfaraon.github.io/finalproject},
     }

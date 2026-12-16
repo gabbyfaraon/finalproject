@@ -1,0 +1,12 @@
+^data/NBA[ ]Stats[ ]Data$
+^data/nchs$
+^docs$
+^AGENTS\.md$
+^CLAUDE\.md$
+^\.posit$
+^\.claude$
+^\.cursor$
+^\.codex$
+^\.aider
+^\.continue$
+^vignettes/\.quarto$
