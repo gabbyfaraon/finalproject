@@ -7,8 +7,13 @@ Authors@R:
            role = c("aut", "cre"),
            email = "gfaraon@hsph.harvard.edu",
            comment = c(ORCID = "0000-0002-1825-0097"))
-Description: provide text on what your project emphasizes and 
-	accomplishes in three or more complete sentences.
+Description: An R package of two Quarto analyses built from a BST 260 final
+    project. One vignette examines how maternal cigarette smoking relates to
+    infant birthweight using 2025 U.S. natality records. The other asks how
+    well individual performance statistics and team record predict NBA
+    All-Star selection from 1980 to 2026. Each vignette documents data
+    provenance, cleaning decisions, exploratory analysis, and regression
+    modeling.
 Depends: R (>= 4.5.0)
 Suggests:
     broom,
@@ -19,10 +24,13 @@ Suggests:
     knitr,
     nchsNatality,
     pkgdown,
+    quarto,
     rmarkdown,
+    sandwich,
     scales,
     testthat,
-    tidyverse
+    tidyverse,
+    yardstick
 Remotes: vjcitn/nchsNatality
 License: Artistic-2.0
 VignetteBuilder: quarto

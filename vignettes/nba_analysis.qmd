@@ -1,0 +1,664 @@
+---
+title: "Predicting NBA All-Star Selection from Player Performance and Team Record"
+author: "Gabriel Fara-on"
+format:
+  html:
+    toc: true
+    code-fold: true
+bibliography: refs.bib
+---
+
+# Objective {#sec-objective}
+
+**How well do an NBA player's individual performance and team's record predict All-Star selection?** The main covariates of interest are a player's per-season performance statistics and their team's win-loss record and the binary outcome is selection for that season's All-Star Game. We compare fit across different logistic regression models incorporating various covariates and mixed effects.
+
+# Data and provenance {#sec-data}
+
+The analysis uses Sumitro Datta's [NBA Stats (1947–present)](https://www.kaggle.com/datasets/sumitrodatta/nba-aba-baa-stats) dataset on Kaggle. Its documentation describes regular-season data from Basketball-Reference that includes player information and statistics in a variety of categories. It also includes detailed team and match information across seasons and including leagues before the NBA was consolidated.
+
+Three local CSVs in `data/NBA Stats Data/` are read directly by this vignette:
+
+- `Player Per Game.csv`: player-season per-game statistics, age, position, and games played.
+- `All-Star Selections.csv`: selected players and season, including replacement selections.
+- `Team Summaries.csv`: team records, arena, and attendance.
+
+Player tables join by `(player_id, season)`; team stints join by `(team abbreviation, season)`. The All-Star table's `team` identifies the All-Star squad, which includes all players selected into that All-Star team.`season` denotes the season-ending year.
+
+# Data cleaning {#sec-cleaning}
+
+```{r}
+#| label: load-csvs
+#| echo: false
+#| message: false
+library(tidyverse)
+
+nba_dir <- here::here("data", "NBA Stats Data")
+per_game <- read_csv(
+  file.path(nba_dir, "Player Per Game.csv"), show_col_types = FALSE
+)
+allstar <- read_csv(
+  file.path(nba_dir, "All-Star Selections.csv"), show_col_types = FALSE
+)
+teamsum <- read_csv(
+  file.path(nba_dir, "Team Summaries.csv"), show_col_types = FALSE
+)
+```
+
+We retain seasons ending in 1980–2026 except 1999, wherein the NBA lockdown occurred and no All-Stars were selected. The partial 2027 season is also excluded because its All-Star Game has not occurred and games are still ongoing.
+
+```{r}
+#| label: tidy-join
+#| echo: false
+seasons_used <- setdiff(1980:2026, 1999)
+player_seasons <- per_game |>
+  filter(season %in% seasons_used)
+
+allstar_flag <- allstar |>
+  filter(season %in% seasons_used) |>
+  distinct(player_id, season) |>
+  mutate(all_star = TRUE)
+
+# History starts in 1979 so the 1980 and 2000 lags are available.
+team_history <- teamsum |>
+  filter(between(season, 1979, 2026), !is.na(w), !is.na(abbreviation)) |>
+  group_by(abbreviation, season) |>
+  slice_max(w, n = 1, with_ties = FALSE) |>
+  ungroup() |>
+  transmute(
+    team_abbr = abbreviation, season,
+    win_pct = w / (w + l), attend_g
+  ) |>
+  arrange(team_abbr, season) |>
+  group_by(team_abbr) |>
+  mutate(
+    previous_season = lag(season),
+    previous_win_pct = if_else(
+      season - previous_season == 1L, lag(win_pct), NA_real_
+    )
+  ) |>
+  ungroup()
+
+stopifnot(
+  all(seasons_used %in% unique(allstar_flag$season)),
+  !anyDuplicated(team_history[c("team_abbr", "season")]),
+  1999 %in% team_history$season,
+  team_history |>
+    filter(season == 2000) |>
+    summarise(all(previous_season == 1999, na.rm = TRUE)) |>
+    pull()
+)
+```
+
+`2TM`/`3TM` statistics are used for season totals where players play for multiple teams. Even if they are traded, we are still able to track their seasons. Current and previous-season team winning percentages are games-weighted across stints within each team. Winning percentage is used to accommodate unequal number of games across some seasons. The attendance proxy is games-weighted across observed stints, with all-missing stints retained as missing rather than zero.
+
+```{r}
+#| label: one-row-per-player-season
+#| echo: false
+star_ps <- player_seasons |>
+  left_join(allstar_flag, by = c("player_id", "season")) |>
+  mutate(all_star = !is.na(all_star))
+
+season_stats <- star_ps |>
+  mutate(is_total = str_detect(team, "TM$")) |>
+  group_by(player_id, season) |>
+  slice_max(is_total, n = 1, with_ties = FALSE) |>
+  ungroup()
+
+team_record <- player_seasons |>
+  filter(!str_detect(team, "TM$")) |>
+  left_join(team_history, by = c("team" = "team_abbr", "season")) |>
+  group_by(player_id, season) |>
+  summarise(
+    n_teams = n(),
+    games = sum(g),
+    win_pct = weighted.mean(win_pct, g),
+    previous_win_pct = weighted.mean(previous_win_pct, g),
+    attend_g = weighted.mean(attend_g, g, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  mutate(attend_g = na_if(attend_g, NaN))
+
+dat <- season_stats |>
+  select(-g) |>
+  left_join(team_record, by = c("player_id", "season")) |>
+  # Keep the latest spelling for player IDs with name changes.
+  group_by(player_id) |>
+  mutate(player = player[which.max(season)]) |>
+  ungroup()
+
+stopifnot(
+  !anyDuplicated(dat[c("player_id", "season")]),
+  all(dat$win_pct >= 0 & dat$win_pct <= 1),
+  all(dat$previous_win_pct >= 0 & dat$previous_win_pct <= 1, na.rm = TRUE)
+)
+```
+
+::: {#tbl-cleaning}
+
+| Decision | Handling |
+|---|---|
+| Outcome | Match selection on `(player_id, season)`; include replacement selections |
+| Traded players | Keep season-total statistics; games-weight team context across stints |
+| Previous-season record | Team history with consecutive years required; no gap-filling or zero substitution |
+| Uneven seasons | Winning percentage rather than raw wins |
+| Percentages | Undefined at zero attempts; no mean imputation |
+| Names and teams | Latest spelling per `player_id`; remove League Average rows |
+| Attendance | Attendance per game is an imperfect fan-support proxy, not capacity or fanbase size |
+
+Data-construction decisions for the player-season analysis.
+:::
+
+@tbl-cleaning summarizes the main reproducibility decisions.
+
+We note that Magic Johnson's 1992 selection has no per-game row because he retired before that season, so the player-statistics cohort cannot include it. Percentage fields can be undefined when no shot was attempted. The descriptive cohort has `r scales::comma(nrow(dat))` player-seasons from `r scales::comma(n_distinct(dat$player_id))` players and `r scales::comma(sum(dat$all_star))` selections; team-winning percentage is complete.
+
+```{r}
+#| label: analysis-variables
+#| include: false
+analysis_vars <- tribble(
+  ~Variable, ~Label, ~Role,
+  "pts_per_game", "Points/game", "Performance",
+  "x3p_per_game", "3-pointers made/game", "Performance",
+  "fg_percent", "Field-goal percentage (%)", "Performance",
+  "trb_per_game", "Rebounds/game", "Performance",
+  "ast_per_game", "Assists/game", "Performance",
+  "stl_per_game", "Steals/game", "Performance",
+  "blk_per_game", "Blocks/game", "Performance",
+  "pf_per_game", "Fouls/game", "Performance",
+  "tov_per_game", "Turnovers/game", "Performance",
+  "win_pct", "Current team win proportion", "Team context",
+  "previous_win_pct", "Previous-season team win proportion", "Team context",
+  "attend_g", "Attendance/game", "Team context",
+  "age", "Age (years)", "Player context",
+  "n_teams", "Teams played for", "Player context",
+  "games", "Games played", "Player context",
+  "mp_per_game", "Minutes/game", "Player context"
+)
+
+performance_vars <- c(
+  "pts_per_game", "x3p_per_game", "fg_percent", "trb_per_game",
+  "ast_per_game", "stl_per_game", "blk_per_game", "pf_per_game",
+  "tov_per_game", "age", "n_teams"
+)
+primary_vars <- c(performance_vars, "win_pct", "previous_win_pct", "attend_g")
+model_included <- dat |>
+  select(all_of(c(primary_vars, "x2p_per_game"))) |>
+  complete.cases()
+```
+
+# Exploratory analysis {#sec-exploration}
+
+@tbl-descriptive summarizes the proposed performance variables and player/team context. These pooled comparisons are descriptive and unadjusted for other covariates. The shown per-game statistics are also not adjusted for within-game playing time or pace [@Ibanez2008].
+
+```{r}
+#| label: tbl-descriptive
+#| echo: false
+#| tbl-cap: "Unadjusted means by All-Star status in the cleaned player-season cohort. Missing counts apply to the entire cohort."
+descriptive_summary <- dat |>
+  group_by(all_star) |>
+  summarise(
+    across(all_of(analysis_vars$Variable), ~ mean(.x, na.rm = TRUE)),
+    # Percentage units are more readable than the stored 0–1 proportion.
+    across(fg_percent, ~ .x * 100),
+    .groups = "drop"
+  ) |>
+  pivot_longer(-all_star, names_to = "Variable", values_to = "Mean") |>
+  mutate(Group = if_else(all_star, "All-Star", "Not selected")) |>
+  select(-all_star) |>
+  pivot_wider(names_from = Group, values_from = Mean) |>
+  left_join(analysis_vars, by = "Variable") |>
+  left_join(
+    dat |>
+      summarise(across(all_of(analysis_vars$Variable), ~ sum(is.na(.x)))) |>
+      pivot_longer(everything(), names_to = "Variable", values_to = "Missing"),
+    by = "Variable"
+  ) |>
+  arrange(factor(Variable, levels = analysis_vars$Variable)) |>
+  select(Variable = Label, `Not selected`, `All-Star`, Missing)
+
+knitr::kable(
+  descriptive_summary,
+  digits = 3,
+  col.names = c("Variable", "Not selected mean", "All-Star mean", "Missing (n)")
+)
+```
+
+@tbl-descriptive shows substantial mean differences in scoring, rebounding, assists, minutes, and current team record between players selected to be All-Stars and players that were not selected. Attendance and previous-season records do not indicate as large of a difference between the groups.
+
+```{r}
+#| label: fig-performance-comparison
+#| echo: false
+#| fig-height: 6
+#| fig-cap: "Performance distributions by selection status. Boxplot hinges are quartiles; y-scales differ among panels. Field-goal percentage ranges from 0 to 100; other panels are counts per game."
+#| fig-alt: "Faceted boxplots show higher scoring and overlapping distributions of other performance statistics for All-Stars and unselected player-seasons."
+comparison_stats <- analysis_vars |>
+  filter(Role == "Performance")
+
+dat |>
+  mutate(
+    selection = if_else(all_star, "All-Star", "Not selected") |>
+      factor(levels = c("Not selected", "All-Star"))
+  ) |>
+  select(selection, all_of(comparison_stats$Variable)) |>
+  mutate(fg_percent = fg_percent * 100) |>
+  pivot_longer(-selection, names_to = "Variable", values_to = "value") |>
+  filter(!is.na(value)) |>
+  left_join(comparison_stats, by = "Variable") |>
+  mutate(Label = factor(Label, levels = comparison_stats$Label)) |>
+  ggplot(aes(selection, value, fill = selection)) +
+  geom_boxplot(outlier.alpha = 0.08, outlier.size = 0.4, linewidth = 0.3) +
+  facet_wrap(~Label, scales = "free_y", ncol = 3) +
+  scale_x_discrete(labels = c("Not selected" = "Not\nselected")) +
+  labs(x = NULL, y = "Value (units in panel title)", fill = NULL) +
+  theme(legend.position = "bottom")
+```
+
+As expected, the boxplots show that All-Stars generally perform better and have higher performance statistics compared to those not selected. Scoring separates the groups most visibly in @fig-performance-comparison, but all distributions overlap, meaning there is no clear predictor that separates these groups, according to these plots. 
+
+```{r}
+#| label: tbl-covariate-missingness
+#| echo: false
+#| tbl-cap: "Covariate missingness and cohort flow. Covariate rows show unavailable counts; cohort rows show player-season counts. Missing percentages use all cleaned player-seasons."
+missingness <- dat |>
+  select(all_star, all_of(analysis_vars$Variable)) |>
+  pivot_longer(-all_star, names_to = "Variable", values_to = "value") |>
+  group_by(Variable) |>
+  summarise(
+    `Not selected NA` = sum(!all_star & is.na(value)),
+    `All-Star NA` = sum(all_star & is.na(value)),
+    `Total NA` = sum(is.na(value)),
+    `Total NA %` = mean(is.na(value)),
+    .groups = "drop"
+  ) |>
+  filter(`Total NA` > 0) |>
+  left_join(analysis_vars, by = "Variable") |>
+  select(Variable = Label, `Not selected NA`, `All-Star NA`, `Total NA`, `Total NA %`) |>
+  mutate(`Total NA %` = scales::percent(`Total NA %`, accuracy = 0.1)) |>
+  bind_rows(tibble(
+    Variable = c(
+      "Cleaned cohort: player-seasons",
+      "Complete model sample: player-seasons",
+      "Excluded from model sample: player-seasons"
+    ),
+    `Not selected NA` = c(
+      sum(!dat$all_star),
+      sum(!dat$all_star[model_included]),
+      sum(!dat$all_star[!model_included])
+    ),
+    `All-Star NA` = c(
+      sum(dat$all_star),
+      sum(dat$all_star[model_included]),
+      sum(dat$all_star[!model_included])
+    ),
+    `Total NA` = c(nrow(dat), sum(model_included), sum(!model_included)),
+    `Total NA %` = c(NA_character_, NA_character_, NA_character_)
+  )) |>
+  mutate(
+    Variable = if_else(
+      Variable == "Complete model sample: player-seasons",
+      paste0(
+        Variable, " (", scales::comma(n_distinct(dat$player_id[model_included])),
+        " players)"
+      ),
+      Variable
+    )
+  )
+
+knitr::kable(
+  missingness,
+  format.args = list(big.mark = ","),
+  col.names = c("Variable / cohort step", "Not selected (n)", "All-Star (n)", "Total (n)", "Total NA (%)"),
+  na = "—"
+)
+```
+
+The only unavailable primary predictors are previous-season record, attendance, and undefined field-goal percentage (@tbl-covariate-missingness). Attendance gaps include older seasons and COVID-restricted seasons. Model comparisons use complete cases so that changes in estimates or fit are not caused by different input rows. This approach comes with limitations to be discussed in a later section. 
+
+```{r}
+#| label: fig-covariate-correlation
+#| echo: false
+#| fig-height: 7
+#| fig-width: 9
+#| fig-cap: "Pearson correlations among complete-case continuous model covariates. Two-pointers made is included only for the era extension."
+#| fig-alt: "Correlation heatmap showing strong correlations among points, two-pointers, and turnovers and moderate correlation between current and previous-season winning percentage."
+cor_labels <- c(
+  analysis_vars |> select(Variable, Label) |> deframe(),
+  x2p_per_game = "2-pointers made/game"
+)
+cor_data <- dat |>
+  select(all_of(c(primary_vars, "x2p_per_game"))) |>
+  drop_na()
+cor_long <- cor(cor_data) |>
+  as.data.frame() |>
+  rownames_to_column("x") |>
+  pivot_longer(-x, names_to = "y", values_to = "Correlation") |>
+  mutate(
+    x = factor(cor_labels[x], levels = cor_labels),
+    y = factor(cor_labels[y], levels = rev(cor_labels))
+  )
+
+ggplot(cor_long, aes(x, y, fill = Correlation)) +
+  geom_tile() +
+  scale_fill_gradient2(limits = c(-1, 1), midpoint = 0) +
+  labs(x = NULL, y = NULL) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "right"
+  )
+```
+
+Points, two-pointers made, and turnovers are strongly correlated in @fig-covariate-correlation as well as current/previous-season records. 
+
+```{r}
+#| label: fig-team-context-rates
+#| echo: false
+#| fig-height: 4.5
+#| fig-cap: "Unadjusted All-Star proportions within quintiles of each team-context variable. Q1 is lowest and Q5 highest; points show exact binomial 95% intervals. Approximately 4,000 player-seasons contribute to each point."
+#| fig-alt: "Faceted plots show All-Star selection rates generally increasing with current and previous-season team winning percentage and attendance, with overlapping uncertainty intervals."
+context_vars <- c(
+  win_pct = "Current team win proportion",
+  previous_win_pct = "Previous-season team win proportion",
+  attend_g = "Attendance/game"
+)
+context_rates <- dat |>
+  select(all_star, all_of(names(context_vars))) |>
+  pivot_longer(-all_star, names_to = "Context", values_to = "value") |>
+  filter(!is.na(value)) |>
+  group_by(Context) |>
+  mutate(Quintile = paste0("Q", ntile(value, 5))) |>
+  group_by(Context, Quintile) |>
+  summarise(
+    n = n(), selections = sum(all_star), rate = mean(all_star),
+    low = binom.test(selections, n)$conf.int[1],
+    high = binom.test(selections, n)$conf.int[2],
+    .groups = "drop"
+  ) |>
+  mutate(Context = factor(context_vars[Context], levels = context_vars))
+
+ggplot(context_rates, aes(Quintile, rate)) +
+  geom_pointrange(aes(ymin = low, ymax = high)) +
+  facet_wrap(~Context, nrow = 1) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(x = "Covariate quintile", y = "All-Star selection proportion")
+```
+
+@fig-team-context-rates suggests increasing selection proportions at higher team winning percentages, which makes sense as winningness is often associated with popularity. However, attendance and previous-season record have less regular patterns.
+
+## Era context
+
+League shooting volume has changed substantially, motivating the season and era model extensions [@Mandic2019].
+
+```{r}
+#| label: fig-scoring-era
+#| echo: false
+#| fig-cap: "Mean made two- and three-point field goals per player-game by season. Lines stop at excluded season 1999 and resume in 2000."
+#| fig-alt: "Line chart of stable or declining two-point production and increasing three-point production across seasons from 1980 through 2026."
+dat |>
+  group_by(season) |>
+  summarise(
+    `2-pointers made` = mean(x2p_per_game),
+    `3-pointers made` = mean(x3p_per_game),
+    .groups = "drop"
+  ) |>
+  pivot_longer(-season, names_to = "Statistic", values_to = "Made per game") |>
+  complete(Statistic, season = 1980:2026) |>
+  ggplot(aes(season, `Made per game`, color = Statistic)) +
+  geom_line(linewidth = 0.8) +
+  scale_x_continuous(breaks = seq(1980, 2020, by = 10)) +
+  labs(x = "Season-ending year", color = NULL) +
+  theme(legend.position = "bottom")
+```
+
+@fig-scoring-era shows rising three-point production alongside a decline in two-point production. It motivates testing whether shooting associations vary over time but does not itself show changing selection probabilities.
+
+# Regression modeling {#sec-modeling}
+
+We fit a mixed logistic regression with a random intercept for `player_id` since unique players across-season performances are correlated. We also standardize covariates. Player performance contains the proposed per-game statistics plus age and teams played for as context. The main model adds current winning percentage, previous-season winning percentage, and attendance per game. The era extension adds season random intercepts, centered decade (`era = (season - 2005.7) / 10`), two-pointers made, and two-/three-point interactions with era.
+
+```{r}
+#| label: model-data
+#| echo: false
+#| message: false
+library(glmmTMB)
+
+model_source <- dat |>
+  mutate(model_included = model_included)
+
+model_dat <- model_source |>
+  filter(model_included) |>
+  select(
+    all_star, player_id, season, all_of(primary_vars), x2p_per_game
+  )
+
+mod_dat <- model_dat |>
+  select(
+    all_star, player_id, season, all_of(primary_vars), x2p_per_game
+  ) |>
+  drop_na() |>
+  mutate(
+    across(all_of(c(primary_vars, "x2p_per_game")), ~ as.numeric(scale(.x))),
+    season_f = factor(season),
+    era = (season - mean(season)) / 10
+  )
+
+model_formulas <- list(
+  performance = reformulate(
+    c(performance_vars, "(1 | player_id)"), response = "all_star"
+  ),
+  primary = reformulate(
+    c(primary_vars, "(1 | player_id)"), response = "all_star"
+  ),
+  era = reformulate(
+    c(
+      primary_vars, "x2p_per_game", "era", "x3p_per_game:era",
+      "x2p_per_game:era", "(1 | player_id)", "(1 | season_f)"
+    ),
+    response = "all_star"
+  )
+)
+
+stopifnot(nrow(mod_dat) > 0, all(complete.cases(mod_dat)))
+```
+
+All three models use `r scales::comma(nrow(mod_dat))` complete player-seasons from `r scales::comma(n_distinct(mod_dat$player_id))` players, including `r scales::comma(sum(mod_dat$all_star))` selections. This removes `r scales::comma(nrow(dat) - nrow(mod_dat))` rows (`r scales::comma(sum(dat$all_star) - sum(mod_dat$all_star))` selections); the selection rate is `r scales::percent(mean(mod_dat$all_star), accuracy = 0.1)` among included rows and `r scales::percent(mean(model_source$all_star[!model_source$model_included]), accuracy = 0.1)` among excluded rows.
+
+```{r}
+#| label: model-fits
+#| echo: false
+m_performance <- glmmTMB(
+  model_formulas$performance, data = mod_dat, family = binomial
+)
+m_primary <- glmmTMB(
+  model_formulas$primary, data = mod_dat, family = binomial
+)
+m_era <- glmmTMB(
+  model_formulas$era, data = mod_dat, family = binomial
+)
+model_fits <- list(
+  performance = m_performance, primary = m_primary, era = m_era
+)
+stopifnot(all(map_lgl(model_fits, ~ .x$fit$convergence == 0)))
+```
+
+```{r}
+#| label: model-coef-helper
+#| echo: false
+#| include: false
+term_labels <- c(
+  analysis_vars |> select(Variable, Label) |> deframe(),
+  x2p_per_game = "2-pointers made/game",
+  era = "Decade (centered)",
+  `x3p_per_game:era` = "3-pointers made/game × decade",
+  `x2p_per_game:era` = "2-pointers made/game × decade"
+)
+
+coef_summary <- function(model) {
+  summary(model)$coefficients$cond |>
+    as.data.frame() |>
+    rownames_to_column("Term") |>
+    filter(Term != "(Intercept)") |>
+    mutate(
+      Predictor = coalesce(term_labels[Term], Term),
+      OR = exp(Estimate),
+      `OR 95% CI` = sprintf(
+        "%.2f–%.2f",
+        exp(Estimate - qnorm(0.975) * `Std. Error`),
+        exp(Estimate + qnorm(0.975) * `Std. Error`)
+      ),
+      p = scales::pvalue(`Pr(>|z|)`, accuracy = 0.001),
+      Significance = case_when(
+        `Pr(>|z|)` < 0.001 ~ "***",
+        `Pr(>|z|)` < 0.01 ~ "**",
+        `Pr(>|z|)` < 0.05 ~ "*",
+        TRUE ~ ""
+      )
+    ) |>
+    select(
+      Predictor,
+      `Log-odds` = Estimate,
+      SE = `Std. Error`,
+      z = `z value`,
+      p, OR, `OR 95% CI`, Significance
+    )
+}
+```
+
+The coefficient tables below report each model's fixed effects. Predictors are standardized, so continuous coefficients compare one-standard-deviation differences. p-values come from Wald z statistics; significance marks use `***` for p < 0.001, `**` for p < 0.01, and `*` for p < 0.05. 
+
+```{r}
+#| label: tbl-performance-model
+#| echo: false
+#| tbl-cap: "Player-performance mixed logistic model: conditional log-odds coefficients per one-SD increase, standard errors, Wald z statistics, p-values, odds ratios with 95% Wald intervals, and significance marks (defined in the text; intercept omitted)."
+coef_summary(m_performance) |>
+  knitr::kable(digits = 3)
+```
+
+In @tbl-performance-model, points, field-goal percentage, rebounds, assists, steals, blocks, personal fouls, age, and teams played for are significant at the 0.05 level. Three-pointers made (p = 0.106) and turnovers (p = 0.638) are not significant after conditioning on the other performance statistics.
+
+```{r}
+#| label: tbl-primary-model
+#| echo: false
+#| tbl-cap: "Primary mixed logistic model adding team context: conditional log-odds coefficients per one-SD increase, standard errors, Wald z statistics, p-values, odds ratios with 95% Wald intervals, and significance marks (defined in the text; intercept omitted)."
+coef_summary(m_primary) |>
+  knitr::kable(digits = 3)
+```
+
+```{r}
+#| label: fig-primary-model
+#| echo: false
+#| fig-height: 6
+#| fig-cap: "Primary-model conditional odds ratios per one-standard-deviation increase, holding other predictors and player random intercept constant. Labels give OR [95% Wald interval]; dashed line is OR = 1."
+#| fig-alt: "Forest plot of primary-model odds ratios showing large positive associations for points and current team winning percentage and intervals spanning one for field-goal percentage, teams played for, previous-season winning percentage, and attendance."
+coef_labels <- analysis_vars |> select(Variable, Label) |> deframe()
+primary_coef <- summary(m_primary)$coefficients$cond |>
+  as.data.frame() |>
+  rownames_to_column("Term") |>
+  filter(Term %in% primary_vars) |>
+  mutate(
+    Predictor = factor(coef_labels[Term], levels = rev(coef_labels[primary_vars])),
+    OR = exp(Estimate),
+    Low = exp(Estimate - qnorm(0.975) * `Std. Error`),
+    High = exp(Estimate + qnorm(0.975) * `Std. Error`),
+    estimate_label = sprintf("%.2f [%.2f, %.2f]", OR, Low, High)
+  )
+
+ggplot(primary_coef, aes(OR, Predictor)) +
+  geom_vline(xintercept = 1, linetype = 2, color = "grey50") +
+  geom_errorbar(
+    aes(xmin = Low, xmax = High), orientation = "y", width = 0.2
+  ) +
+  geom_point(size = 2) +
+  geom_text(
+    aes(label = estimate_label), nudge_y = 0.28, size = 2.7
+  ) +
+  scale_x_log10() +
+  coord_cartesian(clip = "off") +
+  labs(x = "Conditional odds ratio (log scale)", y = NULL) +
+  theme(plot.margin = margin(5.5, 15, 5.5, 5.5))
+```
+
+In @tbl-primary-model, points (OR 19.43, p < 0.001) and current team winning percentage (OR 4.18, p < 0.001) have the largest positive associations, as also displayed in @fig-primary-model. Rebounds, assists, steals, blocks, turnovers, age, three-pointers made, and personal fouls are also significant at the 0.05 level. Field-goal percentage (p = 0.899), teams played for (p = 0.074), previous-season winning percentage (p = 0.240), and attendance (p = 0.168) are not statistically significant. However, the intervals for the previous-season and attendance terms include 1 so they may not be statistically significant. 
+
+## Model fit and sensitivity
+
+```{r}
+#| label: tbl-model-fit
+#| echo: false
+#| tbl-cap: "In-sample information criteria and random-effect standard deviations on the common model-data set. Lower AIC/BIC is preferred, but neither measures out-of-sample prediction."
+model_fit_table <- model_fits |>
+  imap_dfr(~ tibble(
+    Model = c(
+      performance = "Player performance", primary = "Primary + team context",
+      era = "Era extension"
+    )[.y],
+    AIC = AIC(.x), BIC = BIC(.x),
+    `Player SD` = if ("player_id" %in% names(VarCorr(.x)$cond)) {
+      sqrt(VarCorr(.x)$cond$player_id[1, 1])
+    } else {
+      NA_real_
+    },
+    `Season SD` = if ("season_f" %in% names(VarCorr(.x)$cond)) {
+      sqrt(VarCorr(.x)$cond$season_f[1, 1])
+    } else {
+      NA_real_
+    }
+  ))
+
+knitr::kable(model_fit_table, digits = 3, na = "—")
+```
+
+In @tbl-model-fit, team context and era terms improve fit and lower AIC. The primary model retains substantial player-level heterogeneity (SD `r round(sqrt(VarCorr(m_primary)$cond$player_id[1, 1]), 2)` on the log-odds scale). 
+
+```{r}
+#| label: tbl-era-coefficients
+#| echo: false
+#| tbl-cap: "Era-extension mixed logistic model: conditional log-odds coefficients per one-SD increase, standard errors, Wald z statistics, p-values, odds ratios with 95% Wald intervals, and significance marks (defined in the text; intercept omitted). Main shooting terms refer to centered season 2005.7; interactions are changes per decade."
+coef_summary(m_era) |>
+  knitr::kable(digits = 3)
+```
+
+In @tbl-era-coefficients, the three-pointer interaction with decade is negative and significant (p = 0.024), while the two-pointer interaction is not (p = 0.961). The centered decade main effect is also significant (p = 0.033), but the main three- and two-pointer terms are not significant at the 0.05 level. Most other covariates retain their direction and significance; attendance is borderline (p = 0.054).
+```{r}
+#| label: attendance-sensitivity
+#| echo: false
+sensitivity_vars <- setdiff(primary_vars, "attend_g")
+sensitivity_dat <- dat |>
+  select(all_star, player_id, season, all_of(sensitivity_vars)) |>
+  drop_na() |>
+  mutate(across(all_of(sensitivity_vars), ~ as.numeric(scale(.x))))
+m_no_attendance <- glmmTMB(
+  reformulate(c(sensitivity_vars, "(1 | player_id)"), response = "all_star"),
+  data = sensitivity_dat, family = binomial
+)
+stopifnot(m_no_attendance$fit$convergence == 0)
+sensitivity_coef <- summary(m_no_attendance)$coefficients$cond |>
+  as.data.frame() |>
+  rownames_to_column("Term") |>
+  filter(Term %in% c("win_pct", "previous_win_pct")) |>
+  transmute(Term, OR = exp(Estimate))
+primary_context_or <- primary_coef |>
+  filter(Term %in% c("win_pct", "previous_win_pct")) |>
+  select(Term, OR)
+```
+
+```{r}
+#| label: tbl-sensitivity-model
+#| echo: false
+#| tbl-cap: "Attendance-sensitivity mixed logistic model (attendance omitted): conditional log-odds coefficients per one-SD increase, standard errors, Wald z statistics, p-values, odds ratios with 95% Wald intervals, and significance marks (defined in the text; intercept omitted)."
+coef_summary(m_no_attendance) |>
+  knitr::kable(digits = 3)
+```
+
+Removing attendance recovers `r scales::comma(nrow(sensitivity_dat))` player-seasons and `r scales::comma(sum(sensitivity_dat$all_star))` selections. The current-record OR changes from `r sprintf("%.2f", primary_context_or$OR[primary_context_or$Term == "win_pct"])` to `r sprintf("%.2f", sensitivity_coef$OR[sensitivity_coef$Term == "win_pct"])`, and the previous-record OR from `r sprintf("%.2f", primary_context_or$OR[primary_context_or$Term == "previous_win_pct"])` to `r sprintf("%.2f", sensitivity_coef$OR[sensitivity_coef$Term == "previous_win_pct"])`. In @tbl-sensitivity-model, current team winning percentage remains strongly significant (OR 4.23, p < 0.001), while previous-season winning percentage remains non-significant (OR 1.12, p = 0.151).
+
+# Conclusions {#sec-conclusions}
+
+Individual player performances, particularly through scoring, and team record are strongly associated with All-Star selection. Adding team context improves fit, while the era extension adds little predictive benefit. The remaining player-level heterogeneity indicate that these models do not fully represent the selection process.
+
+# Limitations {#sec-limitations}
+
+This analysis is cursory and has several limitations. Changing voter roles, conference/position rules, injuries and replacement selections, and popularity are incompletely measured. Relationships for repeating players and unequal historical selection mechanisms may not have been accurately captured by the included covariates. Attendance reflects arena capacity and possibly a team's recent success but true market size and fanbase are more difficult to measure
+
+Regarding missinginess, complete-case fitting excludes 567 player-seasons, including 22 selections. There are also several missing values for field-goal percentage and attendance.
+
+Model choices were informed by prior full-sample exploration, and were not thoroughly driven by sensitivity analysis. Additional work in feature selection and a deeper look into available data may allow us to capture some of the other relationships mentioned above. Further analysis could also improve our model fit and accuracy. 

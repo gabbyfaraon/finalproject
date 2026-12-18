@@ -1,6 +1,20 @@
 ^data/NBA[ ]Stats[ ]Data$
 ^data/nchs$
 ^docs$
+^docs/AGENTS\.md$
+^docs/AGENTS\.html$
+^vignettes/nba_analysis[ ]copy\.qmd$
+^vignettes/nba_analysis[ ]copy\.rmarkdown$
+^vignettes/nba_analysis-copy\.rmarkdown$
+^vignettes/nba_analysis-copy_files$
+^vignettes/nba_analysis\.rmarkdown$
+^vignettes/nba_analysis_files$
+^vignettes/_quarto\.yaml$
+^vignettes/nba_analysis-copy\.html$
+^vignettes/nba_analysis\.html$
+^vignettes/nchs_analysis\.html$
+^vignettes/nchs_analysis\.rmarkdown$
+^vignettes/nchs_analysis_files$
 ^AGENTS\.md$
 ^CLAUDE\.md$
 ^\.posit$

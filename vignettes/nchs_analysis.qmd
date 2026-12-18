@@ -1,0 +1,702 @@
+---
+title: "Maternal Smoking and Infant Birthweight"
+author: "Gabriel Fara-on"
+format:
+  html:
+    toc: true
+    code-fold: true
+bibliography: refs.bib
+---
+
+# Objective
+
+Our objective is to estimate the association between reported maternal cigarette smoking during pregnancy and infant birthweight among U.S. live births in 2025. The unit of analysis is one live birth; the exposure is reported smoking, and the outcome is birthweight in grams. Prenatal smoking has been associated with lower birthweight in previous research [@Agrawal2010].
+
+We selected maternal age, race/Hispanic origin, education, pre-pregnancy hypertension, and pre-pregnancy diabetes as confounders based on subject-matter reasoning before fitting the models. Education is included as an imperfect measure of socioeconomic context [@Agrawal2010]. 
+
+# Data and data provenance
+
+The data are the 2025 U.S. public-use natality file from the Centers for Disease Control and Prevention, National Center for Health Statistics (NCHS), Division of Vital Statistics. The source archive is [Nat2025us.zip](https://ftp.cdc.gov/pub/Health_Statistics/NCHS/Datasets/DVS/natality/Nat2025us.zip), containing `Nat2025PublicUS.c20260624.r20260922.txt`; variable definitions come from the [2025 User's Guide](https://ftp.cdc.gov/pub/Health_Statistics/NCHS/Dataset_Documentation/DVS/natality/UserGuide2025.pdf). 
+
+```{r}
+#| label: setup
+#| echo: false
+#| message: false
+library(tidyverse)
+library(DBI)
+library(duckdb)
+library(nchsNatality)
+
+parquet_dir <- Sys.getenv("NCHS_NAT_PARQUET")
+if (!nzchar(parquet_dir)) {
+  parquet_dir <- here::here("data", "nchs", "parquet")
+}
+if (!dir.exists(parquet_dir) || !file.exists(file.path(parquet_dir, "storage.csv"))) {
+  stop("Set NCHS_NAT_PARQUET to a directory created by nchsNatality::natality_pack().")
+}
+```
+
+# Data Cleaning
+
+The primary exposure is `CIG_REC`: Y is coded Yes and N is coded No. Unknown/not-stated (U) or blank responses are excluded rather than treated as nonsmoking. This binary field does not measure smoking dose, timing, or duration. Birthweight is `DBWT` in grams, with 9999 treated as missing. @tbl-coding summarizes the primary variables and the additional variables used for description.
+
+| Variable | Role | Coding and missing-data handling |
+|------------------------|------------------------|------------------------|
+| Smoking (`CIG_REC`) | Primary exposure | Y = Yes, N = No; exclude U/blank |
+| Birthweight (`DBWT`) | Outcome | Grams; exclude 9999 |
+| Maternal age (`MAGER`) | Pre-specified confounder | Years; 50 means 50+; exclude missing/out-of-range values |
+| Race/Hispanic origin (`MRACEHISP`) | Pre-specified confounder | Seven groups, codes 1–7; exclude 8/blank |
+| Education (`MEDUC`) | Pre-specified confounder | Eight levels, codes 1–8; exclude 9/blank |
+| Pre-pregnancy conditions (`RF_PHYPE`, `RF_PDIAB`) | Pre-specified confounders | Y/N; exclude U/blank |
+| Marital status, payment source, WIC, prenatal care, plurality, infant sex | Descriptive covariates | Valid documented categories; unknown codes become missing |
+
+: Variable roles, coding, and missing-data rules
+
+```{r}
+#| label: connect-data
+#| echo: false
+analysis_fields <- c(
+  "CIG_REC", "DBWT", "MAGER", "MRACEHISP", "MEDUC", "RF_PHYPE", "RF_PDIAB",
+  "DMAR", "PAY_REC", "WIC", "PRECARE5", "DPLURAL", "SEX"
+)
+
+con <- dbConnect(duckdb(shared_home = FALSE))
+nat <- tbl(
+  con,
+  sql(sprintf(
+    "SELECT %s FROM read_parquet(%s)",
+    paste(analysis_fields, collapse = ", "),
+    DBI::dbQuoteString(
+      con, file.path(normalizePath(parquet_dir), "*.parquet")
+    )
+  ))
+)
+
+nat_clean <- nat |>
+  mutate(
+    DBWT = na_if(DBWT, 9999L),
+    smoked_any = case_when(
+      CIG_REC == "Y" ~ "Yes",
+      CIG_REC == "N" ~ "No",
+      TRUE ~ NA_character_
+    )
+  ) |>
+  filter(!is.na(DBWT), !is.na(smoked_any))
+```
+
+```{r}
+#| label: cohort-computation
+#| echo: false
+n_source <- nat |> summarise(n = n()) |> collect() |> pull(n)
+n_birthweight <- nat |>
+  filter(!is.na(DBWT) & DBWT != 9999L) |>
+  summarise(n = n()) |>
+  collect() |>
+  pull(n)
+n_smoking <- nat_clean |> summarise(n = n()) |> collect() |> pull(n)
+
+model_source <- nat_clean |>
+  select(smoked_any, DBWT, MAGER, MRACEHISP, MEDUC, RF_PHYPE, RF_PDIAB)
+
+n_model <- model_source |>
+  filter(
+    !is.na(MAGER), MAGER >= 12, MAGER <= 50,
+    !is.na(MRACEHISP) & MRACEHISP != "8",
+    !is.na(MEDUC) & MEDUC != "9",
+    !is.na(RF_PHYPE) & RF_PHYPE %in% c("Y", "N"),
+    !is.na(RF_PDIAB) & RF_PDIAB %in% c("Y", "N")
+  ) |>
+  summarise(n = n()) |>
+  collect() |>
+  pull(n)
+
+cohort_summary <- tribble(
+  ~Stage, ~Births, ~`Excluded at this step`,
+  "Source records", n_source, NA_integer_,
+  "Recorded birthweight", n_birthweight, n_source - n_birthweight,
+  "Known CIG_REC smoking status", n_smoking, n_birthweight - n_smoking,
+  "Complete primary-model covariates", n_model, n_smoking - n_model
+)
+```
+
+```{r}
+#| label: tbl-cohort-flow
+#| echo: false
+#| tbl-cap: "Included births in the primary analysis."
+cohort_summary |>
+  mutate(across(c(Births, `Excluded at this step`), scales::comma)) |>
+  knitr::kable()
+```
+
+@tbl-cohort-flow shows a breakdown of the included births in the analysis. The final row is the complete-case cohort for the main regression model. Subsequent descriptive tables use all births with observed smoking and birthweight unless stated otherwise.
+
+```{r}
+#| label: missingness-computation
+#| echo: false
+missingness_counts <- nat |>
+  summarise(
+    smoking = sum(as.integer(is.na(CIG_REC) | !(CIG_REC %in% c("Y", "N"))), na.rm = TRUE),
+    birthweight = sum(as.integer(is.na(DBWT) | DBWT == 9999L), na.rm = TRUE),
+    maternal_age = sum(as.integer(is.na(MAGER) | MAGER < 12 | MAGER > 50), na.rm = TRUE),
+    race_ethnicity = sum(as.integer(is.na(MRACEHISP) | MRACEHISP == "8"), na.rm = TRUE),
+    education = sum(as.integer(is.na(MEDUC) | MEDUC == "9"), na.rm = TRUE),
+    hypertension = sum(as.integer(is.na(RF_PHYPE) | !(RF_PHYPE %in% c("Y", "N"))), na.rm = TRUE),
+    diabetes = sum(as.integer(is.na(RF_PDIAB) | !(RF_PDIAB %in% c("Y", "N"))), na.rm = TRUE)
+  ) |>
+  collect() |>
+  pivot_longer(everything(), names_to = "variable", values_to = "n")
+```
+
+```{r}
+#| label: tbl-missingness
+#| echo: false
+#| tbl-cap: "Missing, unknown, or invalid primary-analysis fields among all source records."
+missingness_counts |>
+  mutate(
+    Variable = recode(
+      variable,
+      smoking = "Smoking (CIG_REC)",
+      birthweight = "Birthweight (DBWT)",
+      maternal_age = "Maternal age (MAGER)",
+      race_ethnicity = "Race/Hispanic origin (MRACEHISP)",
+      education = "Education (MEDUC)",
+      hypertension = "Pre-pregnancy hypertension (RF_PHYPE)",
+      diabetes = "Pre-pregnancy diabetes (RF_PDIAB)"
+    ),
+    `Excluded responses` = scales::comma(n),
+    `Percent of source records` = scales::percent(n / n_source, accuracy = 0.001)
+  ) |>
+  select(Variable, `Excluded responses`, `Percent of source records`) |>
+  knitr::kable()
+```
+
+@tbl-missingness reports each field separately because the same birth can have multiple missing fields. Unknown smoking responses are kept as missing rather than being classified as nonsmoking. 
+
+```{r}
+#| label: inclusion-computation
+#| echo: false
+inclusion_comparison <- nat |>
+  mutate(
+    smoking_complete = !is.na(CIG_REC) & CIG_REC %in% c("Y", "N"),
+    model_complete = smoking_complete & !is.na(DBWT) & DBWT != 9999L &
+      !is.na(MAGER) & MAGER >= 12 & MAGER <= 50 &
+      !is.na(MRACEHISP) & MRACEHISP != "8" &
+      !is.na(MEDUC) & MEDUC != "9" &
+      !is.na(RF_PHYPE) & RF_PHYPE %in% c("Y", "N") &
+      !is.na(RF_PDIAB) & RF_PDIAB %in% c("Y", "N"),
+    birthweight_observed = !is.na(DBWT) & DBWT != 9999L
+  ) |>
+  group_by(model_complete) |>
+  summarise(
+    n = n(),
+    birthweight_n = sum(as.integer(birthweight_observed), na.rm = TRUE),
+    mean_birthweight = mean(if_else(birthweight_observed, DBWT, NA_real_), na.rm = TRUE),
+    sd_birthweight = sd(if_else(birthweight_observed, DBWT, NA_real_), na.rm = TRUE),
+    mean_age = mean(MAGER, na.rm = TRUE),
+    smoking_n = sum(as.integer(smoking_complete), na.rm = TRUE),
+    smokers = sum(as.integer(smoking_complete & CIG_REC == "Y"), na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  collect()
+```
+
+```{r}
+#| label: tbl-inclusion-comparison
+#| echo: false
+#| tbl-cap: "Characteristics of births included in or excluded from the primary model."
+inclusion_comparison |>
+  arrange(desc(model_complete)) |>
+  transmute(
+    Group = if_else(model_complete, "Included", "Excluded"),
+    Births = scales::comma(n),
+    `Birthweight, mean (SD), g` = sprintf(
+      "%.1f (%.1f)", mean_birthweight, sd_birthweight
+    ),
+    `Maternal age, mean, years` = sprintf("%.2f", mean_age),
+    `Smoking, % of known responses` = sprintf("%.2f", 100 * smokers / smoking_n)
+  ) |>
+  knitr::kable()
+```
+
+@tbl-inclusion-comparison shows lower average birthweight among births excluded from the primary model. This is worth noting since we proceed with complete-case selection.
+
+```{r}
+#| label: prepare-analysis-table
+#| echo: false
+dat <- nat_clean |>
+  select(
+    smoked_any, DBWT, MAGER, MRACEHISP, MEDUC, RF_PHYPE, RF_PDIAB,
+    DMAR, PAY_REC, WIC, PRECARE5, DPLURAL, SEX
+  ) |>
+  collect() |>
+  mutate(
+    smoked_any = factor(smoked_any, levels = c("No", "Yes")),
+    race_ethnicity = factor(
+      MRACEHISP,
+      levels = as.character(1:7),
+      labels = c(
+        "Non-Hispanic White", "Non-Hispanic Black", "Non-Hispanic AIAN",
+        "Non-Hispanic Asian", "Non-Hispanic NHOPI",
+        "Non-Hispanic multiple races", "Hispanic"
+      )
+    ),
+    education = factor(
+      MEDUC,
+      levels = as.character(1:8),
+      labels = c(
+        "8th grade or less", "Grades 9–12, no diploma",
+        "High school graduate or GED", "Some college, no degree",
+        "Associate degree", "Bachelor's degree", "Master's degree",
+        "Doctorate or professional degree"
+      )
+    ),
+    across(
+      c(RF_PHYPE, RF_PDIAB),
+      ~ factor(.x, levels = c("N", "Y"), labels = c("No", "Yes")),
+      .names = "{.col}_factor"
+    )
+  ) |>
+  rename(
+    birthweight_g = DBWT,
+    maternal_age = MAGER,
+    prepreg_hypertension = RF_PHYPE_factor,
+    prepreg_diabetes = RF_PDIAB_factor
+  ) |>
+  mutate(
+    marital_status = factor(
+      DMAR, levels = 1:2, labels = c("Married", "Unmarried")
+    ),
+    payment_source = factor(
+      PAY_REC,
+      levels = 1:4,
+      labels = c("Medicaid", "Private insurance", "Self pay", "Other")
+    ),
+    wic = factor(WIC, levels = c("N", "Y"), labels = c("No", "Yes")),
+    prenatal_care = factor(
+      PRECARE5,
+      levels = 1:4,
+      labels = c(
+        "Months 1–3", "Months 4–6", "Months 7–final", "No prenatal care"
+      )
+    ),
+    plurality = factor(
+      DPLURAL,
+      levels = 1:4,
+      labels = c("Single", "Twin", "Triplet", "Quadruplet or higher")
+    ),
+    infant_sex = factor(SEX, levels = c("M", "F"), labels = c("Male", "Female"))
+  )
+```
+
+# Exploratory Analysis
+
+```{r}
+#| label: tbl-birthweight-smoking
+#| echo: false
+#| tbl-cap: "Birthweight by reported smoking among births with observed exposure and outcome."
+dat |>
+  group_by(smoked_any) |>
+  summarise(
+    Births = n(),
+    `Mean (SD), g` = sprintf("%.1f (%.1f)", mean(birthweight_g), sd(birthweight_g)),
+    `Median [Q1, Q3], g` = sprintf(
+      "%.0f [%.0f, %.0f]", median(birthweight_g),
+      quantile(birthweight_g, 0.25), quantile(birthweight_g, 0.75)
+    ),
+    `Low birthweight (<2500 g)` = scales::percent(
+      mean(birthweight_g < 2500), accuracy = 0.01
+    ),
+    .groups = "drop"
+  ) |>
+  mutate(
+    `Percent of cohort` = scales::percent(Births / nrow(dat), accuracy = 0.01),
+    Births = scales::comma(Births)
+  ) |>
+  rename(`Reported smoking` = smoked_any) |>
+  knitr::kable()
+```
+
+@tbl-birthweight-smoking shows lower mean birthweight and a higher proportion below 2500 g among births with reported smoking.
+
+```{r}
+#| label: tbl-confounders-smoking
+#| echo: false
+#| tbl-cap: "Pre-specified confounders by reported smoking; categorical entries are n (%) among non-missing responses."
+age_summary <- dat |>
+  group_by(smoked_any) |>
+  summarise(
+    `Mean (SD)` = sprintf("%.2f (%.2f)", mean(maternal_age), sd(maternal_age)),
+    .groups = "drop"
+  )
+
+categorical_summary <- dat |>
+  select(
+    smoked_any, race_ethnicity, education, prepreg_hypertension,
+    prepreg_diabetes
+  ) |>
+  mutate(across(-smoked_any, as.character)) |>
+  pivot_longer(-smoked_any, names_to = "Variable", values_to = "Category") |>
+  filter(!is.na(Category)) |>
+  count(Variable, Category, smoked_any, name = "n") |>
+  group_by(Variable, smoked_any) |>
+  mutate(percent = 100 * n / sum(n)) |>
+  ungroup() |>
+  transmute(
+    Variable, Category, smoked_any,
+    Summary = sprintf("%s (%.1f%%)", scales::comma(n), percent)
+  ) |>
+  pivot_wider(names_from = smoked_any, values_from = Summary) |>
+  mutate(
+    Variable = recode(
+      Variable,
+      race_ethnicity = "Race/Hispanic origin",
+      education = "Education",
+      prepreg_hypertension = "Pre-pregnancy hypertension",
+      prepreg_diabetes = "Pre-pregnancy diabetes"
+    )
+  )
+
+bind_rows(
+  age_summary |>
+    pivot_wider(names_from = smoked_any, values_from = `Mean (SD)`) |>
+    transmute(Variable = "Maternal age", Category = "Years", No, Yes),
+  categorical_summary
+) |>
+  knitr::kable()
+```
+
+@tbl-confounders-smoking indicates that mean maternal age is similar by smoking group, while educational and racial/Hispanic-origin composition differ more. These imbalances support examining adjusted associations.
+
+```{r}
+#| label: tbl-additional-covariates
+#| echo: false
+#| tbl-cap: "Additional descriptive covariates by reported smoking; n (%) among non-missing responses."
+dat |>
+  select(
+    smoked_any, marital_status, payment_source, wic, prenatal_care,
+    plurality, infant_sex
+  ) |>
+  pivot_longer(-smoked_any, names_to = "Variable", values_to = "Category") |>
+  filter(!is.na(Category)) |>
+  count(Variable, Category, smoked_any, name = "n") |>
+  group_by(Variable, Category) |>
+  complete(smoked_any, fill = list(n = 0L)) |>
+  ungroup() |>
+  group_by(Variable, smoked_any) |>
+  mutate(percent = 100 * n / sum(n)) |>
+  ungroup() |>
+  transmute(
+    Variable, Category, smoked_any,
+    Summary = sprintf("%s (%.1f%%)", scales::comma(n), percent)
+  ) |>
+  pivot_wider(names_from = smoked_any, values_from = Summary) |>
+  left_join(
+    tribble(
+      ~Variable, ~Role, ~Timing,
+      "marital_status", "Additional candidate", "Pre-pregnancy/social context",
+      "payment_source", "Additional candidate", "Pregnancy/social context",
+      "wic", "Additional candidate", "Pregnancy/social context",
+      "prenatal_care", "Descriptive context", "Pregnancy; possibly downstream",
+      "plurality", "Descriptive context", "Pregnancy; not a primary confounder",
+      "infant_sex", "Descriptive context", "Birth; not a confounder"
+    ),
+    by = "Variable"
+  ) |>
+  mutate(
+    Variable = recode(
+      Variable,
+      marital_status = "Marital status",
+      payment_source = "Payment source for delivery",
+      wic = "WIC receipt",
+      prenatal_care = "Prenatal care began",
+      plurality = "Plurality",
+      infant_sex = "Infant sex"
+    )
+  ) |>
+  select(Variable, Role, Timing, Category, No, Yes) |>
+  knitr::kable()
+```
+
+@tbl-additional-covariates describes social and clinical context not included in the primary adjustment set. In particular, plurality and infant sex are determinants or descriptors of birthweight rather than causes of maternal smoking, and prenatal care could be downstream of smoking-related circumstances. We therefore do not add variables solely because their distributions differ by smoking.
+
+```{r}
+#| label: fig-birthweight-distribution
+#| echo: false
+#| fig-cap: "Birthweight distributions by reported smoking; 100-g bins normalized within smoking group."
+#| fig-alt: "Overlapping birthweight distributions for births with and without reported maternal smoking."
+birthweight_bins <- nat_clean |>
+  mutate(bin = floor(DBWT / 100) * 100) |>
+  group_by(smoked_any, bin) |>
+  summarise(n = n(), .groups = "drop") |>
+  collect() |>
+  group_by(smoked_any) |>
+  mutate(density = n / (sum(n) * 100)) |>
+  ungroup() |>
+  mutate(smoked_any = factor(smoked_any, levels = c("No", "Yes")))
+
+ggplot(birthweight_bins, aes(bin, density, fill = smoked_any)) +
+  geom_col(position = "identity", alpha = 0.5) +
+  scale_y_continuous(labels = scales::label_percent(accuracy = 0.001)) +
+  labs(x = "Birthweight (g)", y = "Density per 100-g bin", fill = "Reported smoking")
+```
+
+@fig-birthweight-distribution shows substantial overlap between the groups, with the smoking distribution shifted toward lower birthweights. The overlap is a useful reminder that the exposure coefficient summarizes a difference in group means rather than an outcome determined for every birth.
+
+```{r}
+#| label: fig-education-birthweight
+#| echo: false
+#| warning: false
+#| fig-cap: "Mean birthweight by maternal education and reported smoking; unadjusted."
+#| fig-alt: "Two lines compare mean birthweight across eight maternal education categories by smoking status."
+education_plot <- nat_clean |>
+  filter(!is.na(MEDUC) & MEDUC != "9") |>
+  group_by(MEDUC, smoked_any) |>
+  summarise(mean_birthweight = mean(DBWT), .groups = "drop") |>
+  collect() |>
+  mutate(
+    education = factor(
+      MEDUC,
+      levels = as.character(1:8),
+      labels = c(
+        "<=8th", "9–12", "HS/GED", "Some college", "Associate",
+        "Bachelor's", "Master's", "Doctorate/professional"
+      )
+    ),
+    smoked_any = factor(smoked_any, levels = c("No", "Yes"))
+  )
+
+ggplot(
+  education_plot,
+  aes(education, mean_birthweight, color = smoked_any, group = smoked_any)
+) +
+  geom_line() +
+  geom_point(size = 2) +
+  labs(x = "Maternal education", y = "Mean birthweight (g)", color = "Reported smoking") +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1))
+```
+
+@fig-education-birthweight shows lower average birthweight with reported smoking within education categories. Average birthweight also tends to rise with education, illustrating why socioeconomic measurement matters, although this plot alone does not demonstrate confounding or an independent education effect.
+
+```{r}
+#| label: fig-age-birthweight
+#| echo: false
+#| fig-cap: "Mean birthweight by maternal age and reported smoking; unadjusted. Maternal age 50 includes ages 50 and older."
+#| fig-alt: "Mean birthweight by maternal age for each smoking group, with variation at sparsely represented ages."
+age_plot <- nat_clean |>
+  filter(!is.na(MAGER) & MAGER >= 12 & MAGER <= 50) |>
+  group_by(MAGER, smoked_any) |>
+  summarise(
+    mean_birthweight = mean(DBWT),
+    n = n(),
+    .groups = "drop"
+  ) |>
+  collect() |>
+  mutate(smoked_any = factor(smoked_any, levels = c("No", "Yes")))
+
+ggplot(
+  age_plot,
+  aes(MAGER, mean_birthweight, color = smoked_any, group = smoked_any)
+) +
+  geom_line() +
+  labs(x = "Maternal age (years)", y = "Mean birthweight (g)", color = "Reported smoking") +
+  scale_x_continuous(breaks = seq(10, 50, 5))
+```
+
+@fig-age-birthweight suggests a nonlinear age pattern and generally lower mean birthweight with smoking across much of the age range. Means at the youngest and oldest ages are based on smaller groups and are more variable. This descriptive pattern does not by itself justify adding a more complicated age term to the primary model.
+
+```{r}
+#| label: fig-race-birthweight
+#| echo: false
+#| fig-cap: "Mean birthweight by maternal race/Hispanic origin and reported smoking; unadjusted."
+#| fig-alt: "Paired points compare mean birthweight in seven race and Hispanic-origin categories by smoking status."
+race_plot <- nat_clean |>
+  filter(!is.na(MRACEHISP) & MRACEHISP != "8") |>
+  group_by(MRACEHISP, smoked_any) |>
+  summarise(
+    mean_birthweight = mean(DBWT),
+    n = n(),
+    .groups = "drop"
+  ) |>
+  collect() |>
+  mutate(
+    race_ethnicity = factor(
+      MRACEHISP,
+      levels = as.character(1:7),
+      labels = c(
+        "NH White", "NH Black", "NH AIAN", "NH Asian", "NH NHOPI",
+        "NH multiple races", "Hispanic"
+      )
+    ),
+    smoked_any = factor(smoked_any, levels = c("No", "Yes"))
+  )
+
+ggplot(
+  race_plot,
+  aes(race_ethnicity, mean_birthweight, color = smoked_any, group = smoked_any)
+) +
+  geom_line() +
+  geom_point(size = 2) +
+  labs(x = "Maternal race/Hispanic origin", y = "Mean birthweight (g)", color = "Reported smoking") +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1))
+```
+
+@fig-race-birthweight shows that mean birthweight differs across racial/Hispanic-origin categories and that smoking-group comparisons also vary in sample size. 
+
+```{r}
+#| label: fig-candidate-smoking
+#| echo: false
+#| fig-cap: "Reported smoking prevalence across selected social covariates; percentages use non-missing category responses."
+#| fig-alt: "Faceted bars show smoking prevalence by marital status, payment source, and WIC receipt."
+smoking_prevalence <- dat |>
+  select(smoked_any, marital_status, payment_source, wic) |>
+  pivot_longer(-smoked_any, names_to = "Variable", values_to = "Category") |>
+  filter(!is.na(Category)) |>
+  count(Variable, Category, smoked_any, name = "n") |>
+  group_by(Variable, Category) |>
+  complete(smoked_any, fill = list(n = 0L)) |>
+  mutate(percent_smoking = 100 * sum(n[smoked_any == "Yes"]) / sum(n)) |>
+  ungroup() |>
+  distinct(Variable, Category, percent_smoking) |>
+  mutate(
+    Variable = recode(
+      Variable,
+      marital_status = "Marital status",
+      payment_source = "Payment source for delivery",
+      wic = "WIC receipt"
+    )
+  )
+
+ggplot(smoking_prevalence, aes(Category, percent_smoking)) +
+  geom_col() +
+  facet_wrap(vars(Variable), scales = "free_x") +
+  labs(x = NULL, y = "Reported smoking (%)") +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1))
+```
+
+@fig-candidate-smoking shows that smoking prevalence varies across marital status, payment source, and WIC categories. These variables capture related aspects of social and economic context, but association with smoking alone does not necessarily make them confounders.
+
+# Modeling (regression)
+
+We fit two linear regressions with birthweight in grams as the outcome. The unadjusted model includes reported smoking only; the primary adjusted model adds the five pre-specified confounders. The smoking coefficient is the estimated difference in mean birthweight for Yes versus No, conditional on the other covariates in the adjusted model. We retain all pre-specified covariates regardless of statistical significance and do not add gestational age or other descriptive covariates.
+
+Each p-value tests whether a coefficient is zero, conditional on the other terms in the model. We use p < 0.05 as the significance threshold, while emphasizing coefficient sizes and confidence intervals because the large sample can make small differences statistically significant.
+
+```{r}
+#| label: model-data
+#| echo: false
+mod_dat <- dat |>
+  select(
+    smoked_any, birthweight_g, maternal_age, race_ethnicity, education,
+    prepreg_hypertension, prepreg_diabetes
+  ) |>
+  drop_na() |>
+  filter(between(maternal_age, 12, 50)) |>
+  mutate(
+    race_ethnicity = relevel(race_ethnicity, ref = "Non-Hispanic White"),
+    education = relevel(education, ref = "High school graduate or GED")
+  )
+
+stopifnot(nrow(mod_dat) == n_model)
+```
+
+```{r}
+#| label: model-fits
+#| echo: false
+m_unadjusted <- lm(birthweight_g ~ smoked_any, data = mod_dat)
+m_adjusted <- lm(
+  birthweight_g ~ smoked_any + maternal_age + race_ethnicity + education +
+    prepreg_hypertension + prepreg_diabetes,
+  data = mod_dat
+)
+
+format_coefficients <- function(model) {
+  broom::tidy(model, conf.int = TRUE) |>
+    transmute(
+      Term = term,
+      `Estimate (g)` = estimate,
+      `SE (g)` = std.error,
+      Statistic = statistic,
+      `p-value` = if_else(p.value < 0.001, "<0.001", sprintf("%.3f", p.value)),
+      `95% CI (g)` = sprintf("[%.2f, %.2f]", conf.low, conf.high),
+      `Significant at 0.05` = if_else(p.value < 0.05, "Yes", "No")
+    ) |>
+    mutate(
+      Term = recode(
+        Term,
+        `(Intercept)` = "Intercept",
+        smoked_anyYes = "Reported smoking: Yes vs No",
+        maternal_age = "Maternal age (per year)",
+        prepreg_hypertensionYes = "Pre-pregnancy hypertension: Yes vs No",
+        prepreg_diabetesYes = "Pre-pregnancy diabetes: Yes vs No"
+      ),
+      Term = str_replace(Term, "^race_ethnicity", "Race/Hispanic origin: "),
+      Term = str_replace(Term, "^education", "Education: ")
+    )
+}
+
+unadjusted_coefficients <- format_coefficients(m_unadjusted)
+primary_coefficients <- format_coefficients(m_adjusted)
+```
+
+### Unadjusted model
+
+```{r}
+#| label: tbl-unadjusted-coefficients
+#| echo: false
+#| tbl-cap: "Unadjusted linear regression coefficients for birthweight in grams."
+unadjusted_coefficients |>
+  knitr::kable(digits = 2)
+```
+
+@tbl-unadjusted-coefficients shows that reported smoking is associated with `r sprintf("%.1f", abs(coef(m_unadjusted)["smoked_anyYes"]))` g lower mean birthweight (p < 0.001). The intercept is the estimated mean among births without reported smoking. This is the crude association without covariate adjustment.
+
+### Primary adjusted model
+
+```{r}
+#| label: tbl-primary-coefficients
+#| echo: false
+#| tbl-cap: "Primary linear regression coefficients. Race/Hispanic origin is compared with non-Hispanic White and education with high school graduate/GED."
+primary_coefficients |>
+  knitr::kable(digits = 2)
+```
+
+In @tbl-primary-coefficients, the smoking association is `r sprintf("%.1f", coef(m_adjusted)["smoked_anyYes"])` g (95% CI `r sprintf("%.1f to %.1f", confint(m_adjusted)["smoked_anyYes", 1], confint(m_adjusted)["smoked_anyYes", 2])`, p < 0.001) after adjustment. The modest improvement from the crude estimate suggests that these covariates account for only part of the unadjusted difference. Categorical coefficients describe contrasts with the reference groups rather than overall tests of the full covariates. The primary model's $R^2$ is `r sprintf("%.3f", summary(m_adjusted)$r.squared)`, indicating substantial unexplained individual variation.
+
+```{r}
+#| label: close-connection
+#| echo: false
+dbDisconnect(con, shutdown = TRUE)
+```
+
+```{r}
+#| label: fig-model-diagnostics
+#| echo: false
+#| fig-cap: "Residual spread by fitted birthweight and reported smoking; 100 equal-count fitted-value bins per group."
+#| fig-alt: "Lines show root-mean-square residuals across fitted birthweight bins for each smoking group."
+diagnostic_bins <- mod_dat |>
+  mutate(fitted_g = fitted(m_adjusted), residual_g = residuals(m_adjusted)) |>
+  group_by(smoked_any) |>
+  mutate(fitted_bin = ntile(fitted_g, 100)) |>
+  group_by(smoked_any, fitted_bin) |>
+  summarise(
+    mean_fitted = mean(fitted_g),
+    rms_residual = sqrt(mean(residual_g^2)),
+    .groups = "drop"
+  )
+
+ggplot(diagnostic_bins, aes(mean_fitted, rms_residual, color = smoked_any)) +
+  geom_line() +
+  labs(x = "Mean fitted birthweight (g)", y = "RMS residual (g)", color = "Reported smoking")
+```
+
+@fig-model-diagnostics shows that residual spread varies across fitted values and smoking groups. Thus, the reported conventional standard errors rely on assumptions that may not hold exactly. However, this diagnostic does not address residual confounding or dependence among births to the same mother.
+
+# Conclusions
+
+Among 2025 U.S. live births with complete primary-model data, reported maternal smoking was associated with lower mean birthweight before and after adjustment for the five pre-specified confounders. The primary adjusted difference was `r sprintf("%.1f", coef(m_adjusted)["smoked_anyYes"])` g (95% CI `r sprintf("%.1f to %.1f", confint(m_adjusted)["smoked_anyYes", 1], confint(m_adjusted)["smoked_anyYes", 2])`). 
+
+# Limitations
+
+This analysis is limited and does not do a thorough sensitivity analysis. Regarding our main predictor, smoking is self-reported and may be underreported or otherwise misclassified. `CIG_REC` does not measure dose, intensity, timing, or duration, so the binary exposure cannot distinguish different smoking patterns. Complete-case exclusions are also worth noting. @tbl-inclusion-comparison shows that excluded births have lower average birthweight than included births. These descriptive differences cannot establish that the data are missing at random or determine how selection affects the adjusted estimate.
+
+There may be confounding from unmeasured or imperfectly measured social, behavioral, and clinical factors such as education and race/Hispanic origin. The low $R^2$ reflects substantial unexplained variation; therefore, while the very large sample produces narrow confidence intervals, statistical precision does not remove systematic bias.

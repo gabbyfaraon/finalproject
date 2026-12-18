@@ -1,17 +1,12 @@
 # finalproject
 
-Instructions and template for projects for 2026 HSPH BST260
+This final project includes the analysis of two datasets, each under
+their own article of the website.
 
-Your project will be a working GitHub pages site that presents your
-interpretation of features of public health datasets.
+The first is an analysis of an NCHS Natality dataset, examining the
+relationship between maternal smoking and infant birth weight. It
+includes regression modeling to estimate the effects of smoking.
 
-Please see
-[instructions](https://vjcitn.github.io/bst260project-template/articles/instructions.html)
-to set up the infrastructure for your project and to learn about
-available datasets
-
-Please see [project suggestion
-text](https://vjcitn.github.io/bst260project-template/articles/stubs.html)
-for some suggestions of how you might proceed with project work on
-selected datasets. More content will be added to this page in the near
-future.
+The second dataset analyzes an NBA dataset. It aims to identify
+predictors of NBA All-Star selection from individual player statistics
+and team performance.
